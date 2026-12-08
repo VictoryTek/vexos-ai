@@ -38,7 +38,7 @@ Fast verify (also run by the Stop hook): `scripts/preflight.sh`
   - `scripts/` — `preflight.sh`, `verify-host.sh` (read-only post-rebuild host check), `update-fixture.sh` (regenerates the fixture), `check-skill-drift.sh` (the skills-vs-fixture scan)
 - Architecture: Install-only Nix flake: package + NixOS module + overlay + devShell, with the CLI machine contract (`docs/contract.md`) and the agent safety policy (`nix/policy.nix`) each enforced by a flake check
 - Constraints:
-  - CI: GitHub Actions. `ci.yml` (`ubuntu-latest`) runs `nix build`, `nix flake check` and a module `nix eval` on push to `main` and on pull requests; `windows-portable.yml` builds the portable crates on Windows and is non-blocking on purpose
+  - CI: GitHub Actions. `ci.yml` (`ubuntu-latest`, `DeterminateSystems/nix-installer-action`) runs `nix build`, `nix flake check` and a module `nix eval` on push to `main` and on pull requests; `windows-portable.yml` builds the portable crates on Windows and is non-blocking on purpose
   - OS: Linux only — the flake exposes only `x86_64-linux` and `aarch64-linux`; `nix` commands cannot run on native Windows or macOS. The shipped CLI also needs a Linux desktop session at runtime (systemd user services, zenity, libnotify, xdg-terminal-exec), but tests stub these out
   - Build layout: `checks.<system>.<name>` is the way to run one check
   - Disk: builds fill `/nix/store`; `nix build` also creates `./result` symlinks (gitignored)
