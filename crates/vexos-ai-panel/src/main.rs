@@ -558,40 +558,29 @@ impl Ui {
             move |_| ui.submit(Via::SendButton)
         });
         // Follow growing text, once it has been laid out (`upper` is the list's
-        // height after layout). While following, a change that leaves the list
-        // short of the end is put back unless the user just did something with
-        // the list (a wheel turn, a click, a key, a touch): then it was them
-        // scrolling, and following stops until they come back to the end.
+        // height). GTK reports a new `upper` from inside the layout pass, after
+        // the rows are placed: a scroll set right then changes the number but
+        // is never drawn, and the new lines stay under the input. So it is set
+        // at the next idle moment. While following, a change that leaves the
+        // list short of the end is put back unless the user just did something
+        // with the list (a wheel turn, a click, a key, a touch): then it was
+        // them scrolling, and following stops until they come back to the end.
         let adjustment = ui.scroller.vadjustment();
         let snap = {
             let weak = Rc::downgrade(&ui);
             move |adjustment: &gtk::Adjustment| {
-                if let Some(ui) = weak.upgrade()
-                    && ui.follow.get()
-                {
-                    adjustment.set_value(end_value(adjustment.upper(), adjustment.page_size()));
-                }
+                let (weak, adjustment) = (weak.clone(), adjustment.clone());
+                glib::idle_add_local_once(move || {
+                    if let Some(ui) = weak.upgrade()
+                        && ui.follow.get()
+                    {
+                        adjustment.set_value(end_value(adjustment.upper(), adjustment.page_size()));
+                    }
+                });
             }
         };
         adjustment.connect_upper_notify(snap.clone());
-        adjustment.connect_page_size_notify(snap.clone());
-        // A reply's height settles over a frame or two, and `upper`
-        // can lag it: the last lines stayed under the input. While following,
-        // each frame puts the list at its end if it is short of it.
-        // Never while the user is acting on the list, so slow scrolling up
-        // can still leave the end.
-        ui.scroller.add_tick_callback({
-            let adjustment = adjustment.clone();
-            let weak = Rc::downgrade(&ui);
-            move |_, _| {
-                if let Some(ui) = weak.upgrade()
-                    && !ui.user_active()
-                {
-                    snap(&adjustment);
-                }
-                glib::ControlFlow::Continue
-            }
-        });
+        adjustment.connect_page_size_notify(snap);
         adjustment.connect_value_changed({
             let weak = Rc::downgrade(&ui);
             move |adjustment| {
@@ -1561,5 +1550,38 @@ mod tests {
             "focusing a row off screen did not scroll to it (value {})",
             adjustment.value()
         );
+    }
+
+    /// Needs a display, as above. The real window: the scroll value alone is
+    /// not enough, so this measures where the list is drawn.
+    #[test]
+    #[ignore = "needs a display"]
+    fn the_followed_list_is_drawn_at_its_end() {
+        adw::init().expect("a display");
+        let app = adw::Application::builder()
+            .application_id("io.github.victorytek.FollowTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gio::Cancellable>).expect("register");
+        let ui = Ui::build(&app);
+        ui.stack.set_visible_child_name("list");
+        ui.window.present();
+        let settle = || {
+            let context = glib::MainContext::default();
+            for _ in 0..40 {
+                while context.iteration(false) {}
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        settle();
+        for n in 0..30 {
+            ui.list.append(&text_label(&format!("Row {n}")));
+            settle();
+            let drawn = ui.list.compute_bounds(&ui.scroller).expect("bounds");
+            // How far the drawn end of the list (and its margin) is below
+            // what the scroller shows.
+            let hidden = drawn.y() + drawn.height() + 16.0 - ui.scroller.height() as f32;
+            assert!(hidden <= 1.0, "row {n}: {hidden} px drawn under the input");
+        }
     }
 }

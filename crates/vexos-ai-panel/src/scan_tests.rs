@@ -798,6 +798,10 @@ fn a_streamed_reply_is_updated_in_place_and_followed_after_layout() {
     let render = body("render");
     assert!(!render.contains("set_value") && !render.contains("upper()"));
     assert!(main.contains("adjustment.connect_upper_notify("));
+    // Not from inside the notify: GTK would never draw that scroll.
+    let snap = &main[main.find("let snap = {").expect("snap")..];
+    let snap = &snap[..snap.find("connect_upper_notify(").expect("its signal")];
+    assert!(snap.contains("glib::idle_add_local_once("));
     assert!(
         main.contains(
             "adjustment.set_value(end_value(adjustment.upper(), adjustment.page_size()));"
