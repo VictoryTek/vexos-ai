@@ -361,6 +361,35 @@ crash_capture() {
   finish
 }
 
+PANEL_ID=io.github.victorytek.VexosAssistant
+PANEL_PATH=/io/github/victorytek/VexosAssistant
+
+# True while the panel runs with its own crash notifications on
+# (notifications.conf, as the panel reads it), so the watcher stays quiet and
+# a crash is announced once. `busctl status` does not start the panel.
+panel_notifies_crashes() {
+  local conf=${XDG_CONFIG_HOME:-$HOME/.config}/vexos-ai/notifications.conf line on=false
+  [[ -r $conf ]] || return 1
+  # The last valid line wins, as the panel reads it.
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ ^[[:space:]]*coredumps[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*$ ]]; then
+      on=${BASH_REMATCH[1]}
+    fi
+  done <"$conf"
+  [[ $on == true ]] && busctl --user status "$PANEL_ID" >/dev/null 2>&1
+}
+
+# Asks the panel (D-Bus starts it) to draft a diagnosis of this crash; it
+# collects the log itself and only puts a draft in the input. Fails when the
+# panel is not installed, and the caller opens a terminal instead. busctl takes
+# each value as its own argument, so a program name needs no quoting.
+panel_diagnose() {
+  local pid=$1 comm=$2
+  [[ $comm == - ]] && comm=""
+  busctl --user call -- "$PANEL_ID" "$PANEL_PATH" org.freedesktop.Application ActivateAction \
+    'sava{sv}' diagnose-coredump 1 '(us)' "$pid" "$comm" 0 >/dev/null 2>&1
+}
+
 # Run by vexos-ai-crash-watch.service. Port of Omarchy's omarchy-crash-watch:
 # systemd-coredump journals every dump under one MESSAGE_ID with structured
 # COREDUMP_* fields (systemd.journal-fields(7)).
@@ -386,6 +415,8 @@ crash_watch() {
       [[ $name == vexos-ai* || $name == claude || $name == codex || $name == codex-acp || $name == opencode ]] && continue
       [[ -e $MUTE_DIR/$name ]] && continue
 
+      panel_notifies_crashes && continue              # the panel announces it
+
       now=$(date +%s)
       (((now - ${last[$name]:-0}) < 60)) && continue  # crash loops: once a minute per program
       last[$name]=$now
@@ -394,7 +425,9 @@ crash_watch() {
         action=$(notify-send -a "$TITLE" -u critical -i dialog-error \
           --action=diagnose="Diagnose with AI" --wait \
           "Process crashed: $name" "Click to have your AI assistant explain why." 2>/dev/null || true)
-        [[ $action == diagnose ]] && vexos-ai crash "$pid" "$name" "$exe" "$signal"
+        if [[ $action == diagnose ]]; then
+          panel_diagnose "$pid" "$comm" || vexos-ai crash "$pid" "$name" "$exe" "$signal"
+        fi
       ) &
     done
 }
