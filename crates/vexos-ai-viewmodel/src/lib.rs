@@ -64,7 +64,7 @@ pub use diagnose::{
     coredump_argv, coredump_log, draft, excerpt, journal_argv, journal_log,
 };
 pub use markdown::{Block, BlockKind, Run, Style, blocks, markdown};
-pub use notify::{Crashes, FailedUnits, SETTINGS_FILE, Settings};
+pub use notify::{CrashPolicy, Crashes, FailedUnits, SETTINGS_FILE, Settings};
 pub use proposal::{DiffLine, Proposal, line_diff};
 pub use scroll::{Moved, SLACK, after_move, at_end, end_value};
 pub use starters::{STARTERS, Starter, starter};
