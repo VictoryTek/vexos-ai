@@ -18,8 +18,8 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use vexos_ai_viewmodel::{
-    Crash, Crashes, FailedUnits, Log, Missing, SETTINGS_FILE, Settings, Subject, UnitName,
-    coredump_argv, coredump_log, draft, journal_argv, journal_log,
+    Crash, CrashPolicy, Crashes, FailedUnits, Log, Missing, SETTINGS_FILE, Settings, Subject,
+    UnitName, coredump_argv, coredump_log, draft, journal_argv, journal_log,
 };
 
 use crate::{Slot, Ui, window};
@@ -37,6 +37,24 @@ pub(crate) fn settings() -> Settings {
             .map(|text| Settings::parse(&text))
             .unwrap_or_default()
     })
+}
+
+/// The user's `crash-capture` and `crash-mute` choices, read from the same
+/// files as the shell watcher, afresh for each crash so a change applies at
+/// once. An unreadable mute directory mutes nothing.
+fn crash_policy() -> CrashPolicy {
+    let dir = glib::user_config_dir().join("vexos/ai");
+    CrashPolicy {
+        capture_off: dir.join("crash-capture-off").exists(),
+        muted: std::fs::read_dir(dir.join("crash-ignore"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
 }
 
 fn now() -> u64 {
@@ -197,20 +215,47 @@ async fn failed_units(bus: &gio::DBusConnection) -> Option<Vec<String>> {
     )
 }
 
-/// New files in systemd-coredump's directory, own uid only.
+/// New files in systemd-coredump's directory, own uid only, minus what
+/// `crash-capture` and `crash-mute` hide and the assistants themselves. If
+/// the directory cannot be monitored, it is listed every minute instead, so
+/// the shell watcher's quiet is never left without a watcher behind it.
 fn watch_coredumps(app: &adw::Application) {
     let Some(uid) = uid() else {
         return;
     };
-    let Ok(monitor) = gio::File::for_path(COREDUMP_DIR).monitor_directory(
-        gio::FileMonitorFlags::WATCH_MOVES,
-        None::<&gio::Cancellable>,
-    ) else {
-        return;
-    };
     let hold = app.hold();
     let app = app.clone();
-    let crashes = RefCell::new(Crashes::new(uid));
+    let crashes = Rc::new(RefCell::new(Crashes::new(uid)));
+    let announce = {
+        let crashes = crashes.clone();
+        move |name: &str| {
+            if let Some(crash) = crashes.borrow_mut().observe(name, now(), &crash_policy()) {
+                crashed(&app, &crash);
+            }
+        }
+    };
+    let monitor = gio::File::for_path(COREDUMP_DIR).monitor_directory(
+        gio::FileMonitorFlags::WATCH_MOVES,
+        None::<&gio::Cancellable>,
+    );
+    let Ok(monitor) = monitor else {
+        glib::spawn_future_local(async move {
+            let _hold = hold;
+            let mut known: Option<std::collections::HashSet<String>> = None;
+            loop {
+                if let Some(now) = core_names() {
+                    if let Some(known) = &known {
+                        for name in now.difference(known) {
+                            announce(name);
+                        }
+                    }
+                    known = Some(now);
+                }
+                glib::timeout_future_seconds(POLL_SECONDS).await;
+            }
+        });
+        return;
+    };
     monitor.connect_changed(move |_, file, other, event| {
         let _ = &hold;
         let file = match event {
@@ -218,16 +263,23 @@ fn watch_coredumps(app: &adw::Application) {
             gio::FileMonitorEvent::Renamed => other,
             _ => None,
         };
-        let Some(name) = file.and_then(|f| f.basename()) else {
-            return;
-        };
-        let Some(name) = name.to_str() else {
-            return;
-        };
-        if let Some(crash) = crashes.borrow_mut().observe(name, now()) {
-            crashed(&app, &crash);
+        if let Some(name) = file.and_then(|f| f.basename())
+            && let Some(name) = name.to_str()
+        {
+            announce(name);
         }
     });
     // Dropping the monitor stops it; it watches for the life of the process.
     std::mem::forget(monitor);
+}
+
+/// The file names now in the coredump directory, if it can be listed.
+fn core_names() -> Option<std::collections::HashSet<String>> {
+    Some(
+        std::fs::read_dir(COREDUMP_DIR)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect(),
+    )
 }

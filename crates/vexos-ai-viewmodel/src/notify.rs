@@ -103,6 +103,40 @@ impl FailedUnits {
     }
 }
 
+/// Programs that never get a crash notification: the assistants themselves.
+/// The shell watcher (`vexos-ai crash-watch`) skips the same names.
+fn always_skipped(name: &str) -> bool {
+    name.starts_with("vexos-ai") || matches!(name, "claude" | "codex" | "codex-acp" | "opencode")
+}
+
+/// What the user chose for crash notifications: `vexos-ai crash-capture off`
+/// and `vexos-ai crash-mute`, which the panel reads as the shell watcher does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CrashPolicy {
+    /// Capture is switched off: no crash is announced.
+    pub capture_off: bool,
+    /// Muted program names, as `crash-mute` stores them (an executable's name).
+    pub muted: Vec<String>,
+}
+
+impl CrashPolicy {
+    /// Whether this crash may be announced. A core file names the command
+    /// (`comm`, at most 15 characters), the mute list the executable, so a
+    /// long muted name matches its truncated form too. A crash whose command
+    /// is not plain has no name to match and is announced.
+    pub fn allows(&self, crash: &Crash) -> bool {
+        if self.capture_off {
+            return false;
+        }
+        let Some(comm) = crash.comm.as_deref() else {
+            return true;
+        };
+        let matches =
+            |name: &str| name == comm || (name.len() > 15 && name.get(..15) == Some(comm));
+        !(always_skipped(comm) || self.muted.iter().any(|m| matches(m)))
+    }
+}
+
 /// New core files in systemd-coredump's directory, for one uid.
 #[derive(Debug)]
 pub struct Crashes {
@@ -123,8 +157,11 @@ impl Crashes {
     /// A crash to notify about, for a file that just appeared. Other users'
     /// files, malformed names and repeats are ignored; a program that keeps
     /// crashing is notified once per cooldown.
-    pub fn observe(&mut self, file_name: &str, now: u64) -> Option<Crash> {
+    pub fn observe(&mut self, file_name: &str, now: u64, policy: &CrashPolicy) -> Option<Crash> {
         let crash = core_file(file_name, self.uid)?;
+        if !policy.allows(&crash) {
+            return None;
+        }
         if !self.seen.insert(file_name.to_owned()) {
             return None;
         }
@@ -229,21 +266,69 @@ mod tests {
 
     #[test]
     fn crashes_are_own_uid_once_each_and_limited() {
+        let policy = CrashPolicy::default();
         let boot = "0123456789abcdef0123456789abcdef";
         let file = |comm: &str, uid: u32, pid: u32| format!("core.{comm}.{uid}.{boot}.{pid}.1.zst");
         let mut w = Crashes::new(1000);
-        assert_eq!(w.observe(&file("app", 0, 1), 0), None);
-        let first = w.observe(&file("app", 1000, 2), 0).expect("own crash");
+        assert_eq!(w.observe(&file("app", 0, 1), 0, &policy), None);
+        let first = w
+            .observe(&file("app", 1000, 2), 0, &policy)
+            .expect("own crash");
         assert_eq!((first.comm.as_deref(), first.pid), (Some("app"), 2));
-        assert_eq!(w.observe(&file("app", 1000, 2), 1), None);
+        assert_eq!(w.observe(&file("app", 1000, 2), 1, &policy), None);
         // A crash loop: one notification per cooldown.
         for pid in 3..50 {
-            assert_eq!(w.observe(&file("app", 1000, pid), u64::from(pid)), None);
+            assert_eq!(
+                w.observe(&file("app", 1000, pid), u64::from(pid), &policy),
+                None
+            );
         }
-        assert!(w.observe(&file("app", 1000, 99), COOLDOWN + 1).is_some());
-        assert!(w.observe(&file("other", 1000, 100), COOLDOWN + 2).is_some());
-        assert_eq!(w.observe("core.garbage", COOLDOWN + 3), None);
+        assert!(
+            w.observe(&file("app", 1000, 99), COOLDOWN + 1, &policy)
+                .is_some()
+        );
+        assert!(
+            w.observe(&file("other", 1000, 100), COOLDOWN + 2, &policy)
+                .is_some()
+        );
+        assert_eq!(w.observe("core.garbage", COOLDOWN + 3, &policy), None);
         // The same file again, long after: still once.
-        assert_eq!(w.observe(&file("app", 1000, 2), 10 * COOLDOWN), None);
+        assert_eq!(
+            w.observe(&file("app", 1000, 2), 10 * COOLDOWN, &policy),
+            None
+        );
+    }
+
+    #[test]
+    fn capture_off_announces_nothing() {
+        let boot = "0123456789abcdef0123456789abcdef";
+        let file = format!("core.app.1000.{boot}.7.1.zst");
+        let off = CrashPolicy {
+            capture_off: true,
+            muted: vec![],
+        };
+        assert_eq!(Crashes::new(1000).observe(&file, 0, &off), None);
+    }
+
+    #[test]
+    fn muted_and_assistant_programs_are_not_announced() {
+        let boot = "0123456789abcdef0123456789abcdef";
+        let file = |comm: &str, pid: u32| format!("core.{comm}.1000.{boot}.{pid}.1.zst");
+        let policy = CrashPolicy {
+            capture_off: false,
+            muted: vec!["noisy".into(), "a-very-long-program-name".into()],
+        };
+        let mut w = Crashes::new(1000);
+        assert_eq!(w.observe(&file("noisy", 1), 0, &policy), None);
+        // comm is the executable's name cut to 15 characters.
+        assert_eq!(w.observe(&file("a-very-long-pro", 2), 0, &policy), None);
+        for name in ["claude", "codex", "codex-acp", "opencode", "vexos-ai-panel"] {
+            assert_eq!(w.observe(&file(name, 3), 0, &policy), None, "{name}");
+        }
+        // A muted program's crash does not use up another program's cooldown.
+        assert!(w.observe(&file("other", 4), 0, &policy).is_some());
+        // A program that merely starts like a muted one is announced.
+        assert!(w.observe(&file("noisy2", 5), 0, &policy).is_some());
+        assert!(w.observe(&file("a-very-long", 6), 0, &policy).is_some());
     }
 }
