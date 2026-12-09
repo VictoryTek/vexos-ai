@@ -9,6 +9,7 @@
 //! agent's session, as any opening does; starting sends nothing.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
@@ -41,19 +42,18 @@ pub(crate) fn settings() -> Settings {
 
 /// The user's `crash-capture` and `crash-mute` choices, read from the same
 /// files as the shell watcher, afresh for each crash so a change applies at
-/// once. An unreadable mute directory mutes nothing.
+/// once. An unreadable mute directory mutes nothing. A mute is matched
+/// against the command name in the core file's name, while the shell
+/// watcher uses the executable's name, so a program that renames its
+/// process can still be announced here.
 fn crash_policy() -> CrashPolicy {
     let dir = glib::user_config_dir().join("vexos/ai");
     CrashPolicy {
         capture_off: dir.join("crash-capture-off").exists(),
-        muted: std::fs::read_dir(dir.join("crash-ignore"))
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .collect()
-            })
-            .unwrap_or_default(),
+        muted: names(&dir.join("crash-ignore"))
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -218,7 +218,8 @@ async fn failed_units(bus: &gio::DBusConnection) -> Option<Vec<String>> {
 /// New files in systemd-coredump's directory, own uid only, minus what
 /// `crash-capture` and `crash-mute` hide and the assistants themselves. If
 /// the directory cannot be monitored, it is listed every minute instead, so
-/// the shell watcher's quiet is never left without a watcher behind it.
+/// the shell watcher's quiet has a watcher behind it. A directory that does
+/// not exist yet counts as empty.
 fn watch_coredumps(app: &adw::Application) {
     let Some(uid) = uid() else {
         return;
@@ -241,15 +242,13 @@ fn watch_coredumps(app: &adw::Application) {
     let Ok(monitor) = monitor else {
         glib::spawn_future_local(async move {
             let _hold = hold;
-            let mut known: Option<std::collections::HashSet<String>> = None;
+            let mut known = core_names().unwrap_or_default();
             loop {
                 if let Some(now) = core_names() {
-                    if let Some(known) = &known {
-                        for name in now.difference(known) {
-                            announce(name);
-                        }
+                    for name in now.difference(&known) {
+                        announce(name);
                     }
-                    known = Some(now);
+                    known = now;
                 }
                 glib::timeout_future_seconds(POLL_SECONDS).await;
             }
@@ -274,9 +273,14 @@ fn watch_coredumps(app: &adw::Application) {
 }
 
 /// The file names now in the coredump directory, if it can be listed.
-fn core_names() -> Option<std::collections::HashSet<String>> {
+fn core_names() -> Option<HashSet<String>> {
+    names(std::path::Path::new(COREDUMP_DIR))
+}
+
+/// The entry names of a directory, if it can be listed.
+fn names(dir: &std::path::Path) -> Option<HashSet<String>> {
     Some(
-        std::fs::read_dir(COREDUMP_DIR)
+        std::fs::read_dir(dir)
             .ok()?
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
