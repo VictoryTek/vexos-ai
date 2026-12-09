@@ -1,2 +1,4 @@
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${STUB_LOG:?}/notify.log"
+# The action the "user" clicks, if any.
+[[ -z ${STUB_NOTIFY_ACTION:-} ]] || printf '%s\n' "$STUB_NOTIFY_ACTION"
