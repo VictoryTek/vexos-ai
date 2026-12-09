@@ -73,3 +73,9 @@ panel_conf() {
   STUB_PANEL=running run vexos crash-watch
   [ -e "$STUB_LOG/notify.log" ]
 }
+
+@test "crash-watch: a conf line the panel ignores does not silence it" {
+  panel_conf 'coredumps = tr ue'
+  STUB_PANEL=running run vexos crash-watch
+  [ -e "$STUB_LOG/notify.log" ]
+}

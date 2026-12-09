@@ -368,12 +368,13 @@ PANEL_PATH=/io/github/victorytek/VexosAssistant
 # (notifications.conf, as the panel reads it), so the watcher stays quiet and
 # a crash is announced once. `busctl status` does not start the panel.
 panel_notifies_crashes() {
-  local conf=${XDG_CONFIG_HOME:-$HOME/.config}/vexos-ai/notifications.conf key value on=false
+  local conf=${XDG_CONFIG_HOME:-$HOME/.config}/vexos-ai/notifications.conf line on=false
   [[ -r $conf ]] || return 1
-  while IFS='=' read -r key value || [[ -n $key ]]; do
-    key=${key//[[:space:]]/}
-    value=${value//[[:space:]]/}
-    if [[ $key == coredumps && ( $value == true || $value == false ) ]]; then on=$value; fi
+  # The last valid line wins, as the panel reads it.
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ ^[[:space:]]*coredumps[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*$ ]]; then
+      on=${BASH_REMATCH[1]}
+    fi
   done <"$conf"
   [[ $on == true ]] && busctl --user status "$PANEL_ID" >/dev/null 2>&1
 }
