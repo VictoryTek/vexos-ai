@@ -754,6 +754,28 @@ impl Ui {
                 glib::Propagation::Stop
             }
         });
+        // Clicking outside the window hides it, as its Close button does. Only a
+        // window that has had focus since it was shown can lose it, so one that
+        // is shown while another surface (the quick settings menu) still holds
+        // focus is not hidden before the user reaches it.
+        let focused = Rc::new(Cell::new(false));
+        ui.window.connect_is_active_notify({
+            let weak = Rc::downgrade(&ui);
+            let focused = focused.clone();
+            move |window| {
+                if window.is_active() {
+                    focused.set(true);
+                } else if focused.replace(false)
+                    && let Some(ui) = weak.upgrade()
+                {
+                    ui.hide();
+                }
+            }
+        });
+        ui.window.connect_map({
+            let focused = focused.clone();
+            move |_| focused.set(false)
+        });
         // Showing the window again cancels the hidden-too-long timer.
         ui.window.connect_map({
             let weak = Rc::downgrade(&ui);

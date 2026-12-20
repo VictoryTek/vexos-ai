@@ -87,7 +87,11 @@ export default class AssistantExtension extends Extension {
         // The window's normal size, read once at the first show.
         this._normal = null;
 
-        this._indicator = new AssistantIndicator(() => this._toggle());
+        this._indicator = new AssistantIndicator(() => {
+            // Close the quick settings menu first, so it does not keep focus.
+            Main.panel.statusArea.quickSettings.menu.close();
+            this._toggle();
+        });
         Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
 
         this._settings = this.getSettings();
@@ -201,6 +205,7 @@ export default class AssistantExtension extends Extension {
                 if (entry) {
                     this._place(window, entry);
                     this._sync();
+                    this._focus(window);
                 }
             }));
             ids.push(window.connect('unmanaging', () => this._unwatch(window)));
@@ -253,12 +258,23 @@ export default class AssistantExtension extends Extension {
             entry.ids.push(window.connect('shown', () => {
                 this._place(window, entry);
                 this._sync();
+                this._focus(window);
             }));
         } catch (e) {
             console.warn(`VexOS Assistant: cannot follow the window: ${e.message}`);
         }
         this._sync();
         return entry;
+    }
+
+    // Take focus as the window appears, so the user can type without a click
+    // first. `activate` leaves the overview alone.
+    _focus(window) {
+        try {
+            window.activate(global.get_current_time());
+        } catch (e) {
+            console.warn(`VexOS Assistant: cannot focus the window: ${e.message}`);
+        }
     }
 
     _untrack(window, restore) {
