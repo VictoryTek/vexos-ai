@@ -767,6 +767,7 @@ impl Ui {
                     focused.set(true);
                 } else if focused.replace(false)
                     && let Some(ui) = weak.upgrade()
+                    && !ui.ended.get()
                 {
                     ui.hide();
                 }
